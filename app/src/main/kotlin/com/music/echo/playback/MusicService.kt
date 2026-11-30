@@ -79,6 +79,7 @@ import echo.music.iad1tya.constants.AudioNormalizationKey
 import echo.music.iad1tya.constants.AudioOffload
 import echo.music.iad1tya.constants.AllowQualityDowngradeKey
 import echo.music.iad1tya.constants.DownloadQuality
+import com.music.echo.extensions.AddonSourceUnavailable
 import com.music.echo.extensions.AudioSourceQuality
 import com.music.echo.extensions.audioFormat
 import echo.music.iad1tya.constants.AudioQuality
@@ -410,6 +411,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private var playbackQualityPolicy = PlaybackQualityPolicy(AudioQuality.AUTO, allowDowngrade = true)
   @Volatile
   private var allowAvailableQualityFor: String? = null
+  private val rejectedAddonRenditions = ConcurrentHashMap<String, Set<String>>()
   private lateinit var ipVersion: IpVersion
 
   fun getEffectiveAudioQuality(): echo.music.iad1tya.constants.AudioQuality {
@@ -2955,6 +2957,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     mediaItem: MediaItem?,
     reason: Int,
   ) {
+    rejectedAddonRenditions.keys.retainAll(setOfNotNull(mediaItem?.mediaId))
     if (allowAvailableQualityFor != mediaItem?.mediaId) {
       allowAvailableQualityFor = null
     }
@@ -3663,7 +3666,18 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         error,
         "Player error occurred for $mediaId: errorCode=${error.errorCode}, message=${error.message}"
       )
-    if (error.selectedQualityError() != null) {
+    val qualityError = error.selectedQualityError()
+    val rejected = qualityError?.rejectedRendition
+    if (rejected != null && rejected.mediaId == mediaId) {
+      val previous = rejectedAddonRenditions[rejected.mediaId].orEmpty()
+      if (rejected.key !in previous && previous.size < MAX_ADDON_FORMAT_RETRIES) {
+        rejectedAddonRenditions[rejected.mediaId] = previous + rejected.key
+        invalidateStreamUrls(rejected.mediaId)
+        player.prepare()
+        return
+      }
+    }
+    if (qualityError != null || generateSequence<Throwable>(error) { it.cause }.any { it is AddonSourceUnavailable }) {
       if (dataStore.get(AutoSkipNextOnErrorKey, false)) skipOnError() else stopOnError()
       return
     }
@@ -3754,8 +3768,8 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   internal fun canPlayCurrentWithAvailableQuality(error: PlaybackException): Boolean {
     val policy = playbackQualityPolicy
-    return policy.requested == AudioQuality.LOSSLESS && policy.requiresCertainQuality &&
-      error.selectedQualityError()?.quality == AudioQuality.LOSSLESS && playerInitialized.value &&
+    return policy.prefersLossless && policy.requiresCertainQuality &&
+      error.selectedQualityError()?.quality == policy.requested && playerInitialized.value &&
       player.playerError === error && player.currentMediaItem != null
   }
 
@@ -3765,6 +3779,18 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     allowAvailableQualityFor = mediaId
     retryJob?.cancel()
     resetRetryCount(mediaId)
+    player.prepare()
+    player.play()
+  }
+
+  internal fun retryCurrentTrack(error: PlaybackException) {
+    if (!playerInitialized.value || player.playerError !== error) return
+    player.currentMediaItem?.mediaId?.let { mediaId ->
+      rejectedAddonRenditions.remove(mediaId)
+      invalidateStreamUrls(mediaId)
+      resetRetryCount(mediaId)
+    }
+    retryJob?.cancel()
     player.prepare()
     player.play()
   }
@@ -4250,7 +4276,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
       val streamKey = policy.streamKey(mediaId)
       val resolutionCache = songUrlCache
-      val cachedStream = resolutionCache[streamKey]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+      val cachedStream = resolutionCache[streamKey]?.takeIf {
+        it.expiresAtMs > System.currentTimeMillis() && !isRejectedAddonRendition(mediaId, it.addonRenditionKey)
+      }
       if (cachedStream != null) {
         registerPlayback(mediaId, cachedStream, completedCacheKey == null)
         return@Factory cachedStream.resolve(dataSpec.buildUpon().setKey(cachedStream.cacheKey(mediaId)).build())
@@ -4263,11 +4291,13 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           }
           try {
             resolveRemoteTrack(mediaId, policy).also { resolved ->
-              if (playbackPolicyFor(mediaId) == policy) resolutionCache[streamKey] = resolved
+              if (playbackPolicyFor(mediaId) == policy && !isRejectedAddonRendition(mediaId, resolved.addonRenditionKey)) {
+                resolutionCache[streamKey] = resolved
+              }
             }
           } catch (error: Exception) {
-            if (policy.requested != AudioQuality.LOSSLESS || !policy.allowDowngrade ||
-              (error !is PlaybackException && error !is SelectedQualityUnavailable) ||
+            if (!policy.prefersLossless || !policy.allowDowngrade ||
+              (error !is PlaybackException && error !is SelectedQualityUnavailable && error !is AddonSourceUnavailable) ||
               (completedCacheKey == null && !hasLegacyDownload(mediaId))
             ) throw error
             null
@@ -4298,14 +4328,15 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   private fun playbackPolicyFor(mediaId: String): PlaybackQualityPolicy {
     val policy = playbackQualityPolicy
-    return if (policy.requested == AudioQuality.LOSSLESS && allowAvailableQualityFor == mediaId) {
-      PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = true)
+    return if (policy.prefersLossless && allowAvailableQualityFor == mediaId) {
+      PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = true, prefersLossless = false)
     } else policy
   }
 
   private fun applyPlaybackQualityPolicy(policy: PlaybackQualityPolicy) {
     if (policy == playbackQualityPolicy) return
     allowAvailableQualityFor = null
+    rejectedAddonRenditions.clear()
     playbackQualityPolicy = policy
     refreshRemotePlayback(restartCurrent = true)
   }
@@ -4341,7 +4372,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private fun currentTrackCanUpgradeToLossless(): Boolean {
     val mediaId = player.currentMediaItem?.mediaId ?: return false
     val policy = playbackPolicyFor(mediaId)
-    if (policy.requested != AudioQuality.LOSSLESS || player.playbackState == Player.STATE_ENDED) {
+    if (!policy.prefersLossless || player.playbackState == Player.STATE_ENDED) {
       return false
     }
     if (mediaId.isLocalMediaId() || mediaId.startsWith("navidrome_") || mediaId.startsWith("jellyfin_")) {
@@ -4353,23 +4384,25 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat)
     }
     if (selectedFormat?.sampleMimeType != null) {
-      return !AudioSourceQuality.from(selectedFormat.sampleMimeType, selectedFormat.codecs).isLossless
+      return !policy.prefers(AudioSourceQuality.fromExtractedTrack(
+        selectedFormat.sampleMimeType, selectedFormat.codecs, selectedFormat.averageBitrate,
+      ))
     }
     val cached = songUrlCache[policy.streamKey(mediaId)] ?: return false
     return !cached.isFromExtension
   }
 
   private fun PlaybackQualityPolicy.canStartWithLossyDownload(): Boolean =
-    !requiresCertainQuality && (requested != AudioQuality.LOSSLESS || !isNetworkConnected.value)
+    !requiresCertainQuality && (!prefersLossless || !isNetworkConnected.value)
 
   private fun PlaybackQualityPolicy.canStartWithCompletedDownload(
     cacheKey: String,
     canStartWithLossyDownload: Boolean,
   ): Boolean = canStartWithLossyDownload ||
-    (requested == AudioQuality.LOSSLESS && DownloadSource.fromCacheKey(cacheKey).quality == DownloadQuality.LOSSLESS)
+    (prefersLossless && DownloadSource.fromCacheKey(cacheKey).quality == DownloadQuality.LOSSLESS)
 
   private fun PlaybackQualityPolicy.streamKey(mediaId: String): String =
-    "${mediaId}_${requested.name}_$allowDowngrade"
+    "${mediaId}_${requested.name}_${allowDowngrade}_$prefersLossless"
 
   private fun invalidateStreamUrls(mediaId: String) {
     songUrlCache.keys.removeAll { it.startsWith("${mediaId}_") }
@@ -4389,13 +4422,24 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private fun verifyPlaybackTrack(mediaId: String, actual: AudioSourceQuality) {
     val policy = playbackPolicyFor(mediaId)
     if (mediaId.isLocalMediaId() || !policy.requiresCertainQuality) return
-    val declared = songUrlCache[policy.streamKey(mediaId)]?.playbackData?.format?.sourceQuality
+    val stream = songUrlCache[policy.streamKey(mediaId)]
+    val declared = stream?.playbackData?.format?.sourceQuality
     val measured = actual.copy(bitrate = actual.bitrate ?: declared?.bitrate)
-    if (!policy.accepts(measured)) throw qualityUnavailable(policy)
+    if (!policy.accepts(measured)) {
+      val rejected = stream?.addonRenditionKey?.let { RejectedAddonRendition(mediaId, it) }
+      throw qualityUnavailable(policy, rejected)
+    }
   }
 
-  private fun qualityUnavailable(policy: PlaybackQualityPolicy): SelectedQualityUnavailable =
-    SelectedQualityUnavailable(policy.requested, getString(R.string.playback_quality_unavailable, policy.requested.label))
+  private fun isRejectedAddonRendition(mediaId: String, key: String?): Boolean =
+    key != null && key in rejectedAddonRenditions[mediaId].orEmpty()
+
+  private fun qualityUnavailable(
+    policy: PlaybackQualityPolicy,
+    rejected: RejectedAddonRendition? = null,
+  ): SelectedQualityUnavailable = SelectedQualityUnavailable(
+    policy.requested, getString(R.string.playback_quality_unavailable, policy.requested.label), rejected,
+  )
 
   private suspend fun resolveRemoteTrack(
     mediaId: String,
@@ -4425,35 +4469,37 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         (isAddonTrack || ((!dataSaver || policy.requiresCertainQuality) &&
           (preferExtensionAudio || policy.requested.permitsAddons()))) &&
           extensionManager.hasEnabledAddons()
-      val track = if (searchAddons || (isAddonTrack && policy.allowsYouTube)) {
-        // Use metadata matching this ID when Media3 resolves an upcoming item.
-        database.song(mediaId).firstOrNull()?.toMediaMetadata() ?: withContext(Dispatchers.Main) {
-          (player.findNextMediaItemById(mediaId) ?: player.mediaItems.find { it.mediaId == mediaId })?.metadata
-        }
+      val recording = if (searchAddons || (isAddonTrack && policy.allowsYouTube)) {
+        recordingForExtension(mediaId)
       } else null
-      val title = track?.title
-      val artist = track?.artists?.joinToString(", ") { it.name.replace(" - Topic", "") }
-      val duration = track?.duration?.takeIf { it > 0 }?.times(1000L)
+      var extensionFailure: AddonSourceUnavailable? = null
       if (searchAddons) {
-        val addon = extensionManager.resolveStream(
-          title, artist, duration, mediaId,
-          qualities = policy.addonQualities,
-          accepts = { policy.accepts(it.audioFormat) },
-          preferred = { policy.requested != AudioQuality.LOSSLESS || it.audioFormat.isLossless },
-          preferCdQualityFlac = policy.requested == AudioQuality.LOSSLESS,
-        )
+        val addon = try {
+          extensionManager.resolveStream(
+            recording?.title, recording?.artist, recording?.durationMs, mediaId,
+            qualities = policy.addonQualities,
+            accepts = { !isRejectedAddonRendition(mediaId, it.renditionKey) && policy.accepts(it.audioFormat) },
+            preferred = { policy.prefers(it.audioFormat) },
+            preferCdQualityFlac = policy.prefersLossless,
+          )
+        } catch (error: AddonSourceUnavailable) {
+          extensionFailure = error
+          null
+        }
         if (addon != null) {
           return ResolvedStream.from(
             addonPlaybackData(addon.url, addon.audioFormat, addon.quality),
             isFromExtension = true,
+            addonRenditionKey = addon.renditionKey,
           )
         }
       }
 
-      if (!policy.allowsYouTube) throw qualityUnavailable(policy)
+      if (!policy.allowsYouTube) throw (extensionFailure ?: qualityUnavailable(policy))
       val youtubeId = if (isAddonTrack) {
-        extensionManager.findYouTubeRecording(title.orEmpty(), artist.orEmpty(), duration)
-          ?: throw qualityUnavailable(policy)
+        extensionManager.findYouTubeRecording(
+          recording?.title.orEmpty(), recording?.artist.orEmpty(), recording?.durationMs,
+        ) ?: throw (extensionFailure ?: qualityUnavailable(policy))
       } else mediaId
       val playback = policy.resolveYouTubePlayback { requireM4a ->
         YTPlayerUtils.playerResponseForPlayback(
@@ -4462,11 +4508,12 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           connectivityManager = connectivityManager,
           requireM4a = requireM4a,
         )
-      } ?: throw qualityUnavailable(policy)
+      } ?: throw (extensionFailure ?: qualityUnavailable(policy))
       return ResolvedStream.from(playback)
     } catch (e: Exception) {
       throw when (e) {
-        is kotlinx.coroutines.CancellationException, is PlaybackException, is SelectedQualityUnavailable -> e
+        is kotlinx.coroutines.CancellationException, is PlaybackException,
+        is SelectedQualityUnavailable, is AddonSourceUnavailable -> e
         is java.net.ConnectException, is java.net.UnknownHostException ->
           PlaybackException(getString(R.string.error_no_internet), e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
         is java.net.SocketTimeoutException ->
@@ -4474,6 +4521,38 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         else -> PlaybackException(getString(R.string.error_unknown), e, PlaybackException.ERROR_CODE_REMOTE_ERROR)
       }
     }
+  }
+
+  private data class ExtensionRecording(val title: String?, val artist: String?, val durationMs: Long?)
+
+  private suspend fun recordingForExtension(mediaId: String): ExtensionRecording {
+    val item = withContext(Dispatchers.Main) {
+      player.findNextMediaItemById(mediaId) ?: player.mediaItems.find { it.mediaId == mediaId }
+    }
+    val queued = item?.metadata
+    val saved = if (queued == null || queued.title.isBlank() || queued.duration <= 0 ||
+      queued.artists.none { it.name.isNotBlank() }
+    ) database.song(mediaId).firstOrNull()?.toMediaMetadata() else null
+    val title = queued?.title?.takeIf { it.isNotBlank() }
+      ?: saved?.title?.takeIf { it.isNotBlank() }
+      ?: item?.mediaMetadata?.title?.toString()
+    val artists = queued?.artists?.takeIf { it.any { artist -> artist.name.isNotBlank() } }
+      ?: saved?.artists.orEmpty()
+    val artist = artists.map { it.name.removeSuffix(" - Topic").trim() }.filter { it.isNotBlank() }
+      .joinToString(", ").ifBlank { item?.mediaMetadata?.artist?.toString().orEmpty().removeSuffix(" - Topic") }
+    val duration = queued?.duration?.takeIf { it > 0 } ?: saved?.duration?.takeIf { it > 0 }
+    if ((!title.isNullOrBlank() && artist.isNotBlank()) || !YOUTUBE_VIDEO_ID.matches(mediaId)) {
+      return ExtensionRecording(title, artist, duration?.times(1000L))
+    }
+    val catalog = YouTube.queue(videoIds = listOf(mediaId)).getOrElse {
+      if (it is CancellationException) throw it
+      emptyList()
+    }.firstOrNull { it.id == mediaId }
+    return ExtensionRecording(
+      title?.takeIf { it.isNotBlank() } ?: catalog?.title,
+      artist.ifBlank { catalog?.artists?.joinToString(", ") { it.name }.orEmpty() },
+      (duration ?: catalog?.duration?.takeIf { it > 0 })?.times(1000L),
+    )
   }
 
   private fun addonPlaybackData(
@@ -5861,6 +5940,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     const val CHUNK_LENGTH = 512 * 1024L
     private const val NEXT_LOSSLESS_CACHE_LIMIT = 2 * 1024 * 1024L
     private const val PRELOAD_BUFFER_RUNWAY_MS = 12_000L
+    private const val MAX_ADDON_FORMAT_RETRIES = 2
     const val PERSISTENT_QUEUE_FILE = "persistent_queue.data"
     const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
     const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"

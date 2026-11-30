@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 internal data class PlaybackQualityPolicy(
   val requested: AudioQuality,
   val allowDowngrade: Boolean,
+  val prefersLossless: Boolean = requested == AudioQuality.LOSSLESS || requested == AudioQuality.HIGH,
 ) {
   val requiresCertainQuality: Boolean
     get() = !allowDowngrade && requested != AudioQuality.AUTO
@@ -22,8 +23,11 @@ internal data class PlaybackQualityPolicy(
     get() = when (requested) {
       AudioQuality.LOW -> listOf(AddonStreamQuality.LOW)
       AudioQuality.MEDIUM, AudioQuality.OPUS -> listOf(AddonStreamQuality.HIGH, AddonStreamQuality.LOW)
-      AudioQuality.HIGH -> if (allowDowngrade) listOf(AddonStreamQuality.HIGH, AddonStreamQuality.LOW)
-        else listOf(AddonStreamQuality.HIGH)
+      AudioQuality.HIGH -> buildList {
+        if (prefersLossless) add(AddonStreamQuality.LOSSLESS)
+        add(AddonStreamQuality.HIGH)
+        if (allowDowngrade) add(AddonStreamQuality.LOW)
+      }
       AudioQuality.LOSSLESS -> if (allowDowngrade) AddonStreamQuality.entries
         else listOf(AddonStreamQuality.LOSSLESS)
       AudioQuality.AUTO -> AddonStreamQuality.entries
@@ -31,7 +35,7 @@ internal data class PlaybackQualityPolicy(
 
   fun accepts(source: AudioSourceQuality): Boolean {
     if (requested == AudioQuality.AUTO) return true
-    if (source.isLossless) return requested == AudioQuality.LOSSLESS
+    if (source.isLossless) return prefersLossless
     if (requested == AudioQuality.LOSSLESS) return allowDowngrade
     if (requested == AudioQuality.OPUS && source.codec != "opus") return allowDowngrade
     val bitrate = source.bitrate ?: return allowDowngrade
@@ -40,9 +44,16 @@ internal data class PlaybackQualityPolicy(
     return when (requested) {
       AudioQuality.LOW -> true
       AudioQuality.MEDIUM, AudioQuality.OPUS -> bitrate >= 96_000
-      AudioQuality.HIGH -> bitrate >= 256_000
+      AudioQuality.HIGH -> bitrate >= MIN_HIGH_BITRATE
       else -> false
     }
+  }
+
+  fun prefers(source: AudioSourceQuality): Boolean = when (requested) {
+    AudioQuality.LOSSLESS -> source.isLossless
+    AudioQuality.HIGH -> (prefersLossless && source.isLossless) ||
+      source.bitrate?.let { it in MIN_HIGH_BITRATE..(requested.maxKbps * 1000) } == true
+    else -> true
   }
 
   suspend fun resolveYouTubePlayback(
@@ -57,17 +68,24 @@ internal data class PlaybackQualityPolicy(
 
     val first = fetch(false)
     if (first != null && (!requiresCertainQuality || accepts(first.format.sourceQuality))) return first
-    // The extractor's Auto mode can return an audio tier outside Medium. Ask for the AAC
-    // rendition of the same track and still apply the selected bitrate bounds.
-    if (requested != AudioQuality.MEDIUM) return null
+    // Ask for the alternate AAC rendition of the same track if the first one is out of tier.
+    if (requested != AudioQuality.MEDIUM && requested != AudioQuality.HIGH) return null
     return fetch(true)?.takeIf { accepts(it.format.sourceQuality) }
   }
 }
 
-internal val PlayerResponse.StreamingData.Format.sourceQuality: AudioSourceQuality
-  get() = AudioSourceQuality.from(mimeType, bitrate = averageBitrate ?: bitrate)
+private const val MIN_HIGH_BITRATE = 256_000
 
-internal class SelectedQualityUnavailable(val quality: AudioQuality, message: String) : IllegalStateException(message)
+internal val PlayerResponse.StreamingData.Format.sourceQuality: AudioSourceQuality
+  get() = AudioSourceQuality.from(mimeType, bitrate = averageBitrate?.takeIf { it > 0 } ?: bitrate)
+
+internal data class RejectedAddonRendition(val mediaId: String, val key: String)
+
+internal class SelectedQualityUnavailable(
+  val quality: AudioQuality,
+  message: String,
+  val rejectedRendition: RejectedAddonRendition? = null,
+) : IllegalStateException(message)
 
 internal fun Throwable.selectedQualityError(): SelectedQualityUnavailable? =
   generateSequence(this) { it.cause }.filterIsInstance<SelectedQualityUnavailable>().firstOrNull()

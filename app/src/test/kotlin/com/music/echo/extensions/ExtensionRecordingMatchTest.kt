@@ -35,4 +35,34 @@ class ExtensionRecordingMatchTest {
 
     assertNull(manager.selectBestMatch(candidates, "F1", "Hans Zimmer", 180_000, true))
   }
+
+  @Test
+  fun `standard presentation and guest credits match without selecting a different version`() {
+    val timeless = AddonTrack("album", "Timeless", "The Weeknd & Playboi Carti", 256)
+    val sameTitleCover = AddonTrack("cover", "Timeless", "The Weekend", 256)
+    val remix = AddonTrack("remix", "Timeless (Remix)", "The Weeknd & Playboi Carti", 256)
+    val wrongGuest = AddonTrack("other", "Timeless", "The Weeknd & Other Artist", 256)
+    val candidates = listOf(sameTitleCover, remix, wrongGuest, timeless)
+
+    assertEquals(
+      timeless,
+      manager.selectBestMatch(
+        candidates,
+        "The Weeknd - Timeless (feat. Playboi Carti) [Official Music Video]",
+        "The Weeknd",
+        256_000,
+        true,
+      ),
+    )
+  }
+
+  @Test
+  fun `diacritics normalize while live and studio releases remain separate`() {
+    val studio = AddonTrack("studio", "Bésame Mucho", "Consuélo Velázquez", 180)
+    val live = AddonTrack("live", "Bésame Mucho - Live", "Consuélo Velázquez", 180)
+    val candidates = listOf(live, studio)
+
+    assertEquals(studio, manager.selectBestMatch(candidates, "Besame Mucho", "Consuelo Velazquez", 180_000))
+    assertEquals(live, manager.selectBestMatch(candidates, "Besame Mucho (Live)", "Consuelo Velazquez", 180_000))
+  }
 }

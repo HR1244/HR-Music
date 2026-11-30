@@ -139,8 +139,8 @@ enum class AudioQuality(
   AUTO(Int.MAX_VALUE, "Auto", "Adaptive based on connection", "Variable"),
   LOW(64, "Low", "~64 kbps · data saver", "29 MB/hr"),
   MEDIUM(160, "Medium", "Standard · up to 160 kbps", "77 MB/hr"),
-  HIGH(320, "High", "Up to 320 kbps", "144 MB/hr"),
-  LOSSLESS(Int.MAX_VALUE, "Lossless", "FLAC, ALAC, or PCM", "300+ MB/hr"),
+  HIGH(320, "High", "256–320 kbps or verified lossless", "115–144 MB/hr for lossy audio"),
+  LOSSLESS(Int.MAX_VALUE, "Lossless", "Verified FLAC, ALAC, or PCM", "300+ MB/hr"),
   OPUS(160, "Opus", "Standard ~160 kbps Opus", "77 MB/hr");
 
   fun permitsLossless(): Boolean = this == LOSSLESS || this == AUTO

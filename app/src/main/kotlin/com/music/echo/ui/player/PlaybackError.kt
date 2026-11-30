@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.PlaybackException
+import com.music.echo.extensions.AddonSourceUnavailable
 import echo.music.iad1tya.R
 import echo.music.iad1tya.playback.selectedQualityError
 
@@ -37,6 +38,9 @@ fun PlaybackError(
   playAvailableQuality: (() -> Unit)? = null,
 ) {
   val qualityError = error.selectedQualityError()
+  val sourceUnavailable =
+    generateSequence<Throwable>(error) { it.cause }.any { it is AddonSourceUnavailable }
+  val qualityFallback = playAvailableQuality.takeUnless { sourceUnavailable }
   val rawErrorMessage =
     error.cause?.cause?.message
       ?: error.cause?.message
@@ -60,7 +64,9 @@ fun PlaybackError(
       rawErrorMessage.contains("UnknownHostException", ignoreCase = true)
 
   val errorMessage =
-    if (qualityError != null) {
+    if (sourceUnavailable) {
+      stringResource(R.string.playback_audio_source_temporarily_unavailable)
+    } else if (qualityError != null) {
       qualityError.message ?: rawErrorMessage
     } else if (isAgeRestricted) {
       "This track is unplayable or age-restricted on YouTube Music. We are working on fixing this issue."
@@ -102,7 +108,7 @@ fun PlaybackError(
       overflow = TextOverflow.Ellipsis
     )
 
-    if (qualityError == null) {
+    if (!sourceUnavailable && qualityError == null) {
       Spacer(modifier = Modifier.height(4.dp))
       Text(
         text = "Code: ${getErrorCodeName(error.errorCode)} (${error.errorCode})",
@@ -119,11 +125,11 @@ fun PlaybackError(
     Spacer(modifier = Modifier.height(16.dp))
 
     Button(
-      onClick = playAvailableQuality ?: retry,
+      onClick = qualityFallback ?: retry,
       shape = RoundedCornerShape(20.dp),
       colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
     ) {
-      if (playAvailableQuality == null) {
+      if (qualityFallback == null) {
         Icon(
           painter = painterResource(R.drawable.replay),
           contentDescription = null,
@@ -131,9 +137,9 @@ fun PlaybackError(
         )
         Spacer(modifier = Modifier.width(6.dp))
       }
-      Text(text = stringResource(if (playAvailableQuality != null) R.string.play_available_quality else R.string.retry))
+      Text(text = stringResource(if (qualityFallback != null) R.string.play_available_quality else R.string.retry))
     }
-    if (playAvailableQuality != null) {
+    if (qualityFallback != null) {
       TextButton(onClick = retry) { Text(text = stringResource(R.string.retry)) }
     }
   }

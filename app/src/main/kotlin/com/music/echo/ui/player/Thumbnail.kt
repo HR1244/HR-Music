@@ -376,13 +376,7 @@ fun Thumbnail(
       error?.let { playbackError ->
         PlaybackError(
           error = playbackError,
-          retry = {
-            val player = playerConnection.player
-            if (player.playerError === playbackError) {
-              player.prepare()
-              player.play()
-            }
-          },
+          retry = { playerConnection.service.retryCurrentTrack(playbackError) },
           modifier = Modifier.fillMaxSize(),
           playAvailableQuality = if (playerConnection.service.canPlayCurrentWithAvailableQuality(playbackError)) {
             { playerConnection.service.playCurrentWithAvailableQuality(playbackError) }

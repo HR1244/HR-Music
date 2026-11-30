@@ -49,8 +49,9 @@ internal class PlaybackBufferControl(
     if (index == C.INDEX_UNSET || format == null) return
     val windowIndex = parameters.timeline.getPeriod(index, timelinePeriod).windowIndex
     val mediaId = parameters.timeline.getWindow(windowIndex, timelineWindow).mediaItem.mediaId
-    val actual = AudioSourceQuality.from(
-      format.sampleMimeType, format.codecs, format.averageBitrate, format.sampleRate,
+    val bitrate = format.averageBitrate.takeIf { it > 0 } ?: format.bitrate.takeIf { it > 0 }
+    val actual = AudioSourceQuality.fromExtractedTrack(
+      format.sampleMimeType, format.codecs, bitrate, format.sampleRate,
     )
     verifyTrack(mediaId, actual)
     val periodId = parameters.mediaPeriodId
@@ -61,8 +62,10 @@ internal class PlaybackBufferControl(
     if (periodId !in losslessPeriods && losslessPeriods.size >= 32) {
       losslessPeriods.remove(losslessPeriods.keys.first())
     }
-    val bitrate = actual.bitrate ?: estimatedLosslessBitrate(format.sampleRate, format.channelCount)
-    if (losslessPeriods[periodId]?.bitrate != bitrate) losslessPeriods[periodId] = LosslessPeriod(bitrate)
+    val effectiveBitrate = actual.bitrate ?: estimatedLosslessBitrate(format.sampleRate, format.channelCount)
+    if (losslessPeriods[periodId]?.bitrate != effectiveBitrate) {
+      losslessPeriods[periodId] = LosslessPeriod(effectiveBitrate)
+    }
   }
 
   override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {

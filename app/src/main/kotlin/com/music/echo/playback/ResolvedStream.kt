@@ -14,6 +14,7 @@ internal data class ResolvedStream(
   val headers: Map<String, String>,
   val isFromExtension: Boolean = false,
   val playbackData: PlaybackData? = null,
+  val addonRenditionKey: String? = null,
 ) {
   private val playbackUsed = AtomicBoolean()
   private val streamFingerprint by lazy {
@@ -38,6 +39,7 @@ internal data class ResolvedStream(
       playbackData: PlaybackData,
       nowMs: Long = System.currentTimeMillis(),
       isFromExtension: Boolean = false,
+      addonRenditionKey: String? = null,
     ): ResolvedStream =
       ResolvedStream(
         url = playbackData.streamUrl,
@@ -47,6 +49,7 @@ internal data class ResolvedStream(
           ?: PlayerClient.forStreamUrl(playbackData.streamUrl).mediaHeaders(),
         isFromExtension = isFromExtension,
         playbackData = playbackData,
+        addonRenditionKey = addonRenditionKey,
       )
   }
 }

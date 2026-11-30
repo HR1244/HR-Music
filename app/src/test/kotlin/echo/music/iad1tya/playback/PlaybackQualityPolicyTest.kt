@@ -38,12 +38,23 @@ class PlaybackQualityPolicyTest {
   }
 
   @Test
-  fun `only a verified bitrate tier satisfies strict high quality`() {
+  fun `strict high accepts genuine lossless or the verified high bitrate tier`() {
     val policy = PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = false)
 
+    assertTrue(policy.accepts(AudioSourceQuality.from("audio/flac", bitrate = 921_000)))
     assertTrue(policy.accepts(aac320))
     assertFalse(policy.accepts(opus128))
     assertFalse(policy.accepts(aac320.copy(bitrate = null)))
+    assertEquals(listOf(AddonStreamQuality.LOSSLESS, AddonStreamQuality.HIGH), policy.addonQualities)
+  }
+
+  @Test
+  fun `available quality retry can avoid retrying the unavailable lossless tier`() {
+    val policy = PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = true, prefersLossless = false)
+
+    assertEquals(listOf(AddonStreamQuality.HIGH, AddonStreamQuality.LOW), policy.addonQualities)
+    assertFalse(policy.accepts(AudioSourceQuality.from("audio/flac")))
+    assertTrue(policy.accepts(opus128))
   }
 
   @Test
@@ -88,6 +99,15 @@ class PlaybackQualityPolicyTest {
     val low = playback("audio/mp4; codecs=mp4a.40.2", 64_000)
 
     assertNull(policy.resolveYouTubePlayback { Result.success(if (it) low else high) })
+  }
+
+  @Test
+  fun `strict High also checks an alternate AAC rendition before failing`() = runTest {
+    val policy = PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = false)
+    val primary = playback("audio/webm; codecs=opus", 128_000)
+    val high = playback("audio/mp4; codecs=mp4a.40.2", 256_000)
+
+    assertSame(high, policy.resolveYouTubePlayback { Result.success(if (it) high else primary) })
   }
 
   private fun playback(mimeType: String, bitrate: Int): PlaybackData = PlaybackData(

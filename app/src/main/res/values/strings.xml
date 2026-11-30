@@ -399,13 +399,14 @@
     <string name="network_ip_version">Network IP Version</string>
     <string name="audio_quality">Music Quality</string>
     <string name="audio_quality_wifi">Wi-Fi Audio Quality</string>
-    <string name="audio_quality_wifi_desc">Streaming quality ceiling on Wi-Fi</string>
+    <string name="audio_quality_wifi_desc">Preferred streaming quality on Wi-Fi</string>
     <string name="playback_allow_quality_downgrade">Allow automatic quality downgrade</string>
     <string name="playback_allow_quality_downgrade_desc">Use lower-quality audio when your selected playback quality is unavailable.</string>
     <string name="playback_quality_unavailable">%1$s audio is unavailable for this track.</string>
+    <string name="playback_audio_source_temporarily_unavailable">The audio source is temporarily unavailable. Try again.</string>
     <string name="play_available_quality">Play available quality</string>
     <string name="audio_quality_cellular">Cellular Audio Quality</string>
-    <string name="audio_quality_cellular_desc">Streaming quality ceiling on mobile data or metered networks</string>
+    <string name="audio_quality_cellular_desc">Preferred streaming quality on mobile data or metered networks</string>
     <string name="ip_version_auto">Automatic</string>
     <string name="ip_version_ipv4">Forced IPv4</string>
     <string name="ip_version_ipv6">Forced IPv6</string>
