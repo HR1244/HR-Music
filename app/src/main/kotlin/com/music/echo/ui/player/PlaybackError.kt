@@ -26,8 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.PlaybackException
-import com.music.echo.extensions.AddonSourceUnavailable
 import echo.music.iad1tya.R
+import echo.music.iad1tya.playback.hasUnavailableAddonSource
 import echo.music.iad1tya.playback.selectedQualityError
 
 @Composable
@@ -38,9 +38,7 @@ fun PlaybackError(
   playAvailableQuality: (() -> Unit)? = null,
 ) {
   val qualityError = error.selectedQualityError()
-  val sourceUnavailable =
-    generateSequence<Throwable>(error) { it.cause }.any { it is AddonSourceUnavailable }
-  val qualityFallback = playAvailableQuality.takeUnless { sourceUnavailable }
+  val sourceUnavailable = error.hasUnavailableAddonSource()
   val rawErrorMessage =
     error.cause?.cause?.message
       ?: error.cause?.message
@@ -125,11 +123,11 @@ fun PlaybackError(
     Spacer(modifier = Modifier.height(16.dp))
 
     Button(
-      onClick = qualityFallback ?: retry,
+      onClick = playAvailableQuality ?: retry,
       shape = RoundedCornerShape(20.dp),
       colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
     ) {
-      if (qualityFallback == null) {
+      if (playAvailableQuality == null) {
         Icon(
           painter = painterResource(R.drawable.replay),
           contentDescription = null,
@@ -137,9 +135,9 @@ fun PlaybackError(
         )
         Spacer(modifier = Modifier.width(6.dp))
       }
-      Text(text = stringResource(if (qualityFallback != null) R.string.play_available_quality else R.string.retry))
+      Text(text = stringResource(if (playAvailableQuality != null) R.string.play_available_quality else R.string.retry))
     }
-    if (qualityFallback != null) {
+    if (playAvailableQuality != null) {
       TextButton(onClick = retry) { Text(text = stringResource(R.string.retry)) }
     }
   }

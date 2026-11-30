@@ -38,8 +38,8 @@ android {
     resValue("string", "shortcut_target_package", hrMusicApplicationId)
     minSdk = 26
     targetSdk = 36
-    versionCode = 173
-    versionName = "1.4.12"
+    versionCode = 174
+    versionName = "1.4.13"
 
     val updateRepository =
       System.getenv("HR_MUSIC_UPDATE_REPOSITORY")

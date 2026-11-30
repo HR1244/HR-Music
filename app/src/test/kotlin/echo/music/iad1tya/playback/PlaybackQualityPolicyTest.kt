@@ -1,5 +1,6 @@
 package echo.music.iad1tya.playback
 
+import com.music.echo.extensions.AddonSourceUnavailable
 import com.music.echo.extensions.AddonStreamQuality
 import com.music.echo.extensions.AudioSourceQuality
 import com.music.innertube.models.response.PlayerResponse
@@ -55,6 +56,27 @@ class PlaybackQualityPolicyTest {
     assertEquals(listOf(AddonStreamQuality.HIGH, AddonStreamQuality.LOW), policy.addonQualities)
     assertFalse(policy.accepts(AudioSourceQuality.from("audio/flac")))
     assertTrue(policy.accepts(opus128))
+  }
+
+  @Test
+  fun `a wrapped extension outage offers one-track recovery in strict Lossless and High`() {
+    val outage = IllegalStateException(AddonSourceUnavailable())
+
+    assertTrue(PlaybackQualityPolicy(AudioQuality.LOSSLESS, allowDowngrade = false).offersAvailableQuality(outage))
+    assertTrue(PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = false).offersAvailableQuality(outage))
+    assertFalse(PlaybackQualityPolicy(AudioQuality.LOSSLESS, allowDowngrade = true).offersAvailableQuality(outage))
+    assertFalse(PlaybackQualityPolicy(AudioQuality.MEDIUM, allowDowngrade = false).offersAvailableQuality(outage))
+  }
+
+  @Test
+  fun `one-track recovery still handles only the selected strict quality and extension outage`() {
+    val policy = PlaybackQualityPolicy(AudioQuality.LOSSLESS, allowDowngrade = false)
+    val lossless = SelectedQualityUnavailable(AudioQuality.LOSSLESS, "Lossless unavailable")
+    val unrelated = SelectedQualityUnavailable(AudioQuality.HIGH, "High unavailable")
+
+    assertTrue(policy.offersAvailableQuality(IllegalStateException(lossless)))
+    assertFalse(policy.offersAvailableQuality(unrelated))
+    assertFalse(policy.offersAvailableQuality(IllegalStateException("An unrelated playback error")))
   }
 
   @Test

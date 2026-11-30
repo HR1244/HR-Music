@@ -409,8 +409,10 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   @Volatile
   private var playbackQualityPolicy = PlaybackQualityPolicy(AudioQuality.AUTO, allowDowngrade = true)
+  private data class AvailableQualityOverride(val mediaId: String, val bypassExtensions: Boolean)
+
   @Volatile
-  private var allowAvailableQualityFor: String? = null
+  private var availableQualityOverride: AvailableQualityOverride? = null
   private val rejectedAddonRenditions = ConcurrentHashMap<String, Set<String>>()
   private lateinit var ipVersion: IpVersion
 
@@ -2958,8 +2960,8 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     reason: Int,
   ) {
     rejectedAddonRenditions.keys.retainAll(setOfNotNull(mediaItem?.mediaId))
-    if (allowAvailableQualityFor != mediaItem?.mediaId) {
-      allowAvailableQualityFor = null
+    if (availableQualityOverride?.mediaId != mediaItem?.mediaId) {
+      availableQualityOverride = null
     }
     retainedResolutionMediaId?.takeIf { it != mediaItem?.mediaId }?.let {
       invalidateStreamUrls(it)
@@ -3677,7 +3679,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         return
       }
     }
-    if (qualityError != null || generateSequence<Throwable>(error) { it.cause }.any { it is AddonSourceUnavailable }) {
+    if (qualityError != null || error.hasUnavailableAddonSource()) {
       if (dataStore.get(AutoSkipNextOnErrorKey, false)) skipOnError() else stopOnError()
       return
     }
@@ -3767,17 +3769,16 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   }
 
   internal fun canPlayCurrentWithAvailableQuality(error: PlaybackException): Boolean {
-    val policy = playbackQualityPolicy
-    return policy.prefersLossless && policy.requiresCertainQuality &&
-      error.selectedQualityError()?.quality == policy.requested && playerInitialized.value &&
+    return playbackQualityPolicy.offersAvailableQuality(error) && playerInitialized.value &&
       player.playerError === error && player.currentMediaItem != null
   }
 
   internal fun playCurrentWithAvailableQuality(error: PlaybackException) {
     if (!canPlayCurrentWithAvailableQuality(error)) return
     val mediaId = player.currentMediaItem?.mediaId ?: return
-    allowAvailableQualityFor = mediaId
+    availableQualityOverride = AvailableQualityOverride(mediaId, bypassExtensions = error.hasUnavailableAddonSource())
     retryJob?.cancel()
+    invalidateStreamUrls(mediaId)
     resetRetryCount(mediaId)
     player.prepare()
     player.play()
@@ -4328,14 +4329,14 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   private fun playbackPolicyFor(mediaId: String): PlaybackQualityPolicy {
     val policy = playbackQualityPolicy
-    return if (policy.prefersLossless && allowAvailableQualityFor == mediaId) {
+    return if (policy.prefersLossless && availableQualityOverride?.mediaId == mediaId) {
       PlaybackQualityPolicy(AudioQuality.HIGH, allowDowngrade = true, prefersLossless = false)
     } else policy
   }
 
   private fun applyPlaybackQualityPolicy(policy: PlaybackQualityPolicy) {
     if (policy == playbackQualityPolicy) return
-    allowAvailableQualityFor = null
+    availableQualityOverride = null
     rejectedAddonRenditions.clear()
     playbackQualityPolicy = policy
     refreshRemotePlayback(restartCurrent = true)
@@ -4465,8 +4466,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       val preferExtensionAudio = dataStore.get(PreferExtensionAudioKey, true)
       val dataSaver = dataStore.get(echo.music.iad1tya.constants.DataSaverEnabledKey, false)
       val isAddonTrack = mediaId.startsWith("addon_")
+      val bypassExtensions = availableQualityOverride?.let { it.mediaId == mediaId && it.bypassExtensions } == true
       val searchAddons =
-        (isAddonTrack || ((!dataSaver || policy.requiresCertainQuality) &&
+        !bypassExtensions && (isAddonTrack || ((!dataSaver || policy.requiresCertainQuality) &&
           (preferExtensionAudio || policy.requested.permitsAddons()))) &&
           extensionManager.hasEnabledAddons()
       val recording = if (searchAddons || (isAddonTrack && policy.allowsYouTube)) {

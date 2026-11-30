@@ -15,6 +15,7 @@
     "Library UI: separate the Library overview into swipeable In App Library and Spotify underlined source tabs with separate sort controls, circular horizontal playlist preview, adaptive grid and inline track search for Spotify playlists, and animated refresh sync status messages (#808)"
   ],
   "bug_fixes": [
+    "Offer one-track playback from an available source during audio-extension outages",
     "Accept verified FLAC and other lossless formats at High quality",
     "Try other renditions of the same recording when an extension match fails, and distinguish temporary source errors from unavailable quality",
     "Lossless playback adapts its startup buffer and waits for enough audio before warming the next track",

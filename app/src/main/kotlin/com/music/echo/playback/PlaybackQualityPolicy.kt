@@ -1,5 +1,6 @@
 package echo.music.iad1tya.playback
 
+import com.music.echo.extensions.AddonSourceUnavailable
 import com.music.echo.extensions.AddonStreamQuality
 import com.music.echo.extensions.AudioSourceQuality
 import com.music.innertube.models.response.PlayerResponse
@@ -56,6 +57,10 @@ internal data class PlaybackQualityPolicy(
     else -> true
   }
 
+  fun offersAvailableQuality(error: Throwable): Boolean =
+    prefersLossless && requiresCertainQuality &&
+      (error.hasUnavailableAddonSource() || error.selectedQualityError()?.quality == requested)
+
   suspend fun resolveYouTubePlayback(
     resolve: suspend (requireM4a: Boolean) -> Result<PlaybackData>,
   ): PlaybackData? {
@@ -89,3 +94,6 @@ internal class SelectedQualityUnavailable(
 
 internal fun Throwable.selectedQualityError(): SelectedQualityUnavailable? =
   generateSequence(this) { it.cause }.filterIsInstance<SelectedQualityUnavailable>().firstOrNull()
+
+internal fun Throwable.hasUnavailableAddonSource(): Boolean =
+  generateSequence(this) { it.cause }.any { it is AddonSourceUnavailable }
